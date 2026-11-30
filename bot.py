@@ -2388,6 +2388,8 @@ def run_google_flights_live_check(
     """
     Soft Live-Check auf Google Flights (100% Fail-Open):
     1. Prüft bis zu 3 wochentagserhaltende Terminpaare (+0, +14, +28 Tage) für den Hauptflug.
+       Bleiben alle 3 ohne Ergebnis (z.B. weil die Airline nicht täglich fliegt), prüft ein
+       Alternativ-Check zusätzlich bis zu 2 andere Wochentage (+2, +4 Tage).
        Wird ein besserer / bestätigter Termin gefunden, werden sample_outbound_date & sample_return_date
        direkt am Deal aktualisiert, damit alle Links auf den bestätigten Termin zeigen.
     2. Prüft bei Ex-EU-Deals zusätzlich den günstigsten Live-Preis für den Positionierungsflug ab HOME_AIRPORT.
@@ -2431,17 +2433,27 @@ def run_google_flights_live_check(
 
     try:
         try:
-            for offset_days in (0, 14, 28):
-                cand_out = (base_out_dt + timedelta(days=offset_days)).strftime("%Y-%m-%d")
-                cand_ret = (base_ret_dt + timedelta(days=offset_days)).strftime("%Y-%m-%d")
-                q_main = _build_gf_main_query(deal, cand_out, cand_ret)
-                price = fetcher(q_main)
-                if price is not None and (best_price is None or price < best_price):
-                    best_price = price
-                    best_out = cand_out
-                    best_ret = cand_ret
-                if price is not None and (max_match_price <= 0 or price <= max_match_price):
-                    break
+            def _probe_offsets(offsets: tuple[int, ...]) -> None:
+                nonlocal best_price, best_out, best_ret
+                for offset_days in offsets:
+                    cand_out = (base_out_dt + timedelta(days=offset_days)).strftime("%Y-%m-%d")
+                    cand_ret = (base_ret_dt + timedelta(days=offset_days)).strftime("%Y-%m-%d")
+                    q_main = _build_gf_main_query(deal, cand_out, cand_ret)
+                    price = fetcher(q_main)
+                    if price is not None and (best_price is None or price < best_price):
+                        best_price = price
+                        best_out = cand_out
+                        best_ret = cand_ret
+                    if price is not None and (max_match_price <= 0 or price <= max_match_price):
+                        break
+
+            # Primäre Suche: wochentagserhaltend (+0, +14, +28 Tage)
+            _probe_offsets((0, 14, 28))
+
+            # Alternativ-Check: nur wenn auf dem ursprünglichen Wochentag gar kein Flug gefunden wurde
+            # (z.B. bei nicht-täglichen Langstreckenverbindungen wie PRG-AUH-CNX)
+            if best_price is None:
+                _probe_offsets((2, 4))
 
             if best_price is not None:
                 result.main_price_eur = best_price

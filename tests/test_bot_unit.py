@@ -1080,6 +1080,44 @@ def test_google_flights_live_check_and_positioning_price():
     assert live_fra.positioning_price_eur is None
     assert pos_calls == ["business"]
 
+    # 5. Alternativ-Check auf anderen Wochentagen (+2, +4 Tage), wenn (+0, +14, +28) alle None liefern
+    deal_alt = deal.model_copy(
+        update={
+            "iata_origin": "PRG",
+            "iata_destination": "CNX",
+            "iata_return_end": "PRG",
+            "sample_outbound_date": "2026-12-15",
+            "sample_return_date": "2026-12-29",
+            "price_eur": 1550,
+        }
+    )
+    alt_queries: list[tuple[str, str, str, str]] = []
+
+    def alt_weekday_fetcher(q):
+        fd0 = q.flight_data[0]
+        key = (fd0.from_airport.airport, fd0.to_airport.airport, fd0.date, q.get_seat_type())
+        alt_queries.append(key)
+        # +0 (15.12.), +14 (29.12.), +28 (12.01.) liefern alle None -> Alternativ-Check prüft +2 (17.12.)
+        if key == ("PRG", "CNX", "2026-12-17", "business"):
+            return 1545
+        if key == ("HAM", "PRG", "2026-12-16", "economy"):
+            return 218
+        return None
+
+    live_alt = run_google_flights_live_check(
+        deal_alt, home="HAM", reference_date=ref_today, price_fetcher=alt_weekday_fetcher
+    )
+    assert live_alt.main_price_eur == 1545
+    assert live_alt.price_matches_deal is True
+    assert live_alt.main_outbound_date == "2026-12-17"
+    assert live_alt.main_return_date == "2026-12-31"
+    assert live_alt.positioning_price_eur == 218
+    assert deal_alt.sample_outbound_date == "2026-12-17"
+    assert deal_alt.sample_return_date == "2026-12-31"
+    # +4 (19.12.) darf nach Treffer am +2-Termin nicht mehr abgefragt werden
+    assert ("PRG", "CNX", "2026-12-19", "business") not in alt_queries
+    assert len(alt_queries) == 5  # +0, +14, +28, +2 (Treffer), +Positionierung HAM->PRG am 16.12.
+
 
 def test_additional_and_priority_destinations():
     # 1. Normalisierung entfernt Hauptziel, Duplikate, Platzhalter und kappt auf max. 6 Einträge
