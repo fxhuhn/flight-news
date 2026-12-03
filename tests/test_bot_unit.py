@@ -1972,7 +1972,7 @@ def test_first_class_pricing_safety_fingerprint_and_telegram():
     assert ok_ex_over is False
     assert "3000" in reason_ex_over
 
-    # 3. Verwechslungsschutz: Bloßes Business-Zitat oder First-Class-Lounge reicht nicht für First Class
+    # 3. Verwechslungsschutz: Bloßes Business-Zitat oder First(-Class)-Lounge reicht nicht für First Class
     lounge_only = base_first.model_copy(
         update={"cabin_class_quote": "Business Class ab Frankfurt inkl. Zugang zur First Class Lounge"}
     )
@@ -1981,6 +1981,27 @@ def test_first_class_pricing_safety_fingerprint_and_telegram():
     )
     assert ok_lounge is False
     assert "First-Class-Nachweis" in reason_lounge
+
+    short_lounge_only = base_first.model_copy(
+        update={"cabin_class_quote": "Business Class ab Frankfurt inkl. Swiss First Lounge Zugang"}
+    )
+    ok_short_lounge, _ = validate_deal_safety(
+        short_lounge_only, "SWISS Deal ab FRA", "Business Class ab FRA inkl. Swiss First Lounge"
+    )
+    assert ok_short_lounge is False
+
+    ba_first = base_first.model_copy(
+        update={
+            "iata_origin": "LHR",
+            "iata_return_end": "LHR",
+            "iata_destination": "DXB",
+            "region": "Nahost",
+            "price_eur": 2900,
+            "cabin_class_quote": "British Airways First ab London nach Dubai",
+        }
+    )
+    ok_ba_first, _ = validate_deal_safety(ba_first, "British Airways First LHR-DXB", "Ab London (LHR) nach Dubai")
+    assert ok_ba_first is True
 
     la_premiere = base_first.model_copy(
         update={
@@ -1993,6 +2014,15 @@ def test_first_class_pricing_safety_fingerprint_and_telegram():
     ok_lp, _ = validate_deal_safety(la_premiere, "Air France La Première CDG-HND", "Ab Paris (CDG) nach Tokio")
     assert ok_lp is True
 
+    # Pre-Filter lässt La Première / First Apartment auch auf gemischten Feeds durch
+    ok_pre_lp, _ = is_feed_entry_eligible_pre_filter(
+        "Air France La Première ab Paris nach Tokio",
+        "Flug ab CDG nach HND für 2.950 €",
+        feed_url="https://reisetopia.de/feed/",
+        entry_url="https://reisetopia.de/deals/air-france-la-premiere-tokio/",
+    )
+    assert ok_pre_lp is True
+
     # 4. Untergrenzen-Plausibilität für First Class Langstrecke (< 1.100 € ohne Error-Fare-Signal)
     too_cheap_first = base_first.model_copy(update={"price_eur": 990})
     ok_cheap, _ = validate_deal_safety(too_cheap_first, "LH First Class FRA-BKK", "Ab Frankfurt (FRA)")
@@ -2002,10 +2032,19 @@ def test_first_class_pricing_safety_fingerprint_and_telegram():
     )
     assert ok_error_fare is True
 
-    # 5. Toggle enable_first_class = False blockt First Class deterministisch
+    # 5. Toggle enable_first_class = False blockt First Class im Pre-Filter & deterministisch im Airbag
     orig_pricing = dict(CONFIG["pricing"])
     try:
         CONFIG["pricing"]["enable_first_class"] = False
+        ok_pre_disabled, reason_pre_disabled = is_feed_entry_eligible_pre_filter(
+            "Lufthansa First Class ab Frankfurt nach Bangkok",
+            "Hin- und Rückflug für 3.200 €",
+            feed_url="https://travel-dealz.de/kategorie/fluege/first-class/feed/",
+            entry_url="https://travel-dealz.de/deal/lh-first-bkk/",
+        )
+        assert ok_pre_disabled is False
+        assert "deaktiviert" in reason_pre_disabled
+
         ok_disabled, reason_disabled = validate_deal_safety(
             base_first, "LH First Class FRA-BKK", "Lufthansa First Class ab Frankfurt (FRA)"
         )

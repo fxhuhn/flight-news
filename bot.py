@@ -356,6 +356,10 @@ POSITIVE_CLASS_KEYWORDS = [
     "first class",
     "first-class",
     "firstclass",
+    "la première",
+    "la premiere",
+    "first suite",
+    "first apartment",
     "qsuite",
     "polaris",
     "club suites",
@@ -444,6 +448,9 @@ def is_feed_entry_eligible_pre_filter(
     4. Bei gemischten Feeds (Fly4free, Reisetopia etc.): Zwingende Pflicht zu mindestens einem Positiv-Keyword
        in Titel oder Text.
     """
+    if "first-class" in (feed_url or "").lower() and not bool(CONFIG.get("pricing", {}).get("enable_first_class", True)):
+        return False, "First-Class-Feed deaktiviert (enable_first_class = false)"
+
     if entry_url:
         path_segments = [seg for seg in urllib.parse.urlsplit(entry_url.strip()).path.lower().split("/") if seg]
         for seg in path_segments:
@@ -1528,13 +1535,21 @@ EXCLUDED_DESTINATION_AIRPORTS: set[str] = {
 FIRST_CLASS_PROOF_PATTERNS = (
     re.compile(r"\bfirst[\s\-]*class\b", re.IGNORECASE),
     re.compile(r"\bla\s+premi[eè]re\b", re.IGNORECASE),
-    re.compile(r"\b(?:allegris|swiss|senses|singapore|emirates|etihad|lufthansa|ana|jal)\s+first\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:allegris|swiss|senses|singapore|emirates|etihad|lufthansa|ana|jal|"
+        r"british\s+airways|ba|qatar(?:\s+airways)?|kuwait(?:\s+airways)?|oman\s+air|"
+        r"saudia|thai(?:\s+airways)?|cathay(?:\s+pacific)?|air\s+france|korean(?:\s+air)?|qantas|garuda)\s+first\b",
+        re.IGNORECASE,
+    ),
     re.compile(
         r"\bfirst[\s\-]+(?:suite|suites|apartment|cabin|kabine|tarif|sale|deal|special|flug|flüge|ticket)\b",
         re.IGNORECASE,
     ),
 )
-FIRST_CLASS_LOUNGE_ONLY_PATTERN = re.compile(r"\bfirst[\s\-]*class[\s\-]+(?:lounge|terminal)\b", re.IGNORECASE)
+FIRST_CLASS_LOUNGE_ONLY_PATTERN = re.compile(
+    r"\bfirst(?:[\s\-]*class)?[\s\-]+(?:lounge|terminal)\b",
+    re.IGNORECASE,
+)
 
 
 def validate_deal_safety(deal: FlightDealEvaluation, title: str, full_text: str) -> tuple[bool, str]:
