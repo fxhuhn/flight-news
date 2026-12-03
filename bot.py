@@ -215,6 +215,9 @@ def load_config() -> dict[str, Any]:
         "pricing": {
             "max_price_home_hubs": 2600,
             "max_price_ex_eu": 2000,
+            "enable_first_class": True,
+            "max_price_first_home_hubs": 3500,
+            "max_price_first_ex_eu": 3000,
         },
         "airlines": {
             "ignored_airlines": [
@@ -318,6 +321,7 @@ RSS_FEEDS = [
     "https://travel-dealz.de/kategorie/fluege/business-class/feed/",  # Travel-Dealz: Business Class
     "https://travel-dealz.com/category/flights/business-class/feed/",  # Travel-Dealz COM: Ex-EU Business Class
     "https://travel-dealz.de/kategorie/fluege/first-class/feed/",  # Travel-Dealz: First Class
+    "https://travel-dealz.com/category/flights/first-class/feed/",  # Travel-Dealz COM: Ex-EU First Class
     "https://youhavebeenupgraded.boardingarea.com/feed/",  # You Have Been Upgraded: GDS/Matrix- & Biz-Deals
     # 3. DACH-Meilenblogs, internationale Deal-Portale & Error-Fare-Tracker
     "https://reisetopia.de/feed/",  # Reisetopia: Flug- & Hotel-Angebote
@@ -337,6 +341,7 @@ DEDICATED_PREMIUM_FEEDS = {
     "https://travel-dealz.de/kategorie/fluege/business-class/feed/",
     "https://travel-dealz.com/category/flights/business-class/feed/",
     "https://travel-dealz.de/kategorie/fluege/first-class/feed/",
+    "https://travel-dealz.com/category/flights/first-class/feed/",
     "https://youhavebeenupgraded.boardingarea.com/feed/",
 }
 
@@ -1519,25 +1524,48 @@ EXCLUDED_DESTINATION_AIRPORTS: set[str] = {
 }
 
 
+# Belastbare Text-Signale für First-Class-Kabinen (verhindert Fehlklassifikation von Business-Deals oder bloßem Lounge-Zugang)
+FIRST_CLASS_PROOF_PATTERNS = (
+    re.compile(r"\bfirst[\s\-]*class\b", re.IGNORECASE),
+    re.compile(r"\bla\s+premi[eè]re\b", re.IGNORECASE),
+    re.compile(r"\b(?:allegris|swiss|senses|singapore|emirates|etihad|lufthansa|ana|jal)\s+first\b", re.IGNORECASE),
+    re.compile(
+        r"\bfirst[\s\-]+(?:suite|suites|apartment|cabin|kabine|tarif|sale|deal|special|flug|flüge|ticket)\b",
+        re.IGNORECASE,
+    ),
+)
+FIRST_CLASS_LOUNGE_ONLY_PATTERN = re.compile(r"\bfirst[\s\-]*class[\s\-]+(?:lounge|terminal)\b", re.IGNORECASE)
+
+
 def validate_deal_safety(deal: FlightDealEvaluation, title: str, full_text: str) -> tuple[bool, str]:
     """
     Deterministische Sicherheitsprüfungen (Airbag) nach der Gemini-Evaluierung:
-    1. Kabinenklassen-Beweis: Wurde Business/First explizit nachgewiesen?
-    2. Konkreter Flugpreis & Preisplausibilität (< 750 € Langstrecke bzw. < 280 € Kurz-/Mittelstrecken-Sweet-Spots).
+    1. Kabinenklassen-Beweis: Wurde Business/First explizit nachgewiesen (inkl. First-Class-Toggle & Lounge-Schutz)?
+    2. Konkreter Flugpreis & Preisplausibilität (< 750 € Business bzw. < 1.100 € First Langstrecke; < 280 € Kurz-/Mittelstrecke).
     3. Abflughafen-Verifikation (kein Origin-Hijacking) & Europa-Origin-Pflicht.
     4. Verbindliche Zielregions- & Sweet-Spot-Prüfung (verhindert Ausreißer wie SEZ oder DAM).
-    5. Verbindliche Preislimit-Prüfung (Home-Hubs vs. Ex-EU aus config.toml).
+    5. Verbindliche Preislimit-Prüfung je Kabine (Home-Hubs vs. Ex-EU aus config.toml).
     """
     if deal is None or not deal.is_relevant or deal.deal_category == "Irrelevant":
         return True, ""
 
-    # 1. Kabinenklassen-Beweis prüfen
+    # 1. Kabinenklassen-Beweis & First-Class-Toggle prüfen
     if deal.detected_cabin_class not in ("Business Class", "First Class"):
         return False, f"Reiseklasse nicht Business/First ({deal.detected_cabin_class})"
+
+    pricing_cfg = CONFIG.get("pricing", {})
+    is_first_class = deal.detected_cabin_class == "First Class"
+    if is_first_class and not bool(pricing_cfg.get("enable_first_class", True)):
+        return False, "First Class Deals sind in der Konfiguration deaktiviert"
 
     quote = (deal.cabin_class_quote or "").strip()
     if not quote or quote.upper() == "KEIN NACHWEIS":
         return False, "Kein Textnachweis für Business/First Class vorhanden"
+
+    if is_first_class:
+        quote_without_lounge = FIRST_CLASS_LOUNGE_ONLY_PATTERN.sub("", quote)
+        if not any(p.search(quote_without_lounge) for p in FIRST_CLASS_PROOF_PATTERNS):
+            return False, f"Kein belastbarer First-Class-Nachweis im Zitat ({quote[:80]})"
 
     # 2. Konkreter Preis & Untergrenzen-Plausibilität
     if deal.price_eur <= 0:
@@ -1553,11 +1581,13 @@ def validate_deal_safety(deal: FlightDealEvaluation, title: str, full_text: str)
                 False,
                 f"Unplausibler Business-Class-Preis für Kurz-/Mittelstrecke ({dest}): {deal.price_eur} € (Verdacht auf Economy)",
             )
-    elif deal.region in ("Asien", "Zentralasien", "Südamerika", "Mittelamerika") and deal.price_eur < 750:
-        if not has_error_fare_signal:
+    elif deal.region in ("Asien", "Zentralasien", "Südamerika", "Mittelamerika"):
+        min_long_haul = 1100 if is_first_class else 750
+        if deal.price_eur < min_long_haul and not has_error_fare_signal:
+            cabin_name = "First Class" if is_first_class else "Business Class"
             return (
                 False,
-                f"Unplausibler Langstreckenpreis für Business Class: {deal.price_eur} € (Verdacht auf Economy)",
+                f"Unplausibler Langstreckenpreis für {cabin_name}: {deal.price_eur} € (Verdacht auf Fehlklassifikation)",
             )
 
     # 3. Origin-Verifikation (Origin-Hijacking verhindern)
@@ -1630,16 +1660,25 @@ def validate_deal_safety(deal: FlightDealEvaluation, title: str, full_text: str)
         if deal.region not in allowed_regions:
             return False, f"Zielregion '{deal.region}' ({dest}) gehört nicht zu den erlaubten Zielregionen"
 
-    # 6. Verbindliche Preislimit-Prüfung (Option A: Home-Hubs vs. Ex-EU)
-    pricing_cfg = CONFIG.get("pricing", {})
-    max_home = int(pricing_cfg.get("max_price_home_hubs", 2600))
-    max_ex_eu = int(pricing_cfg.get("max_price_ex_eu", 2000))
+    # 6. Verbindliche Preislimit-Prüfung nach Kabine (Home-Hubs vs. Ex-EU)
+    if is_first_class:
+        max_home = int(pricing_cfg.get("max_price_first_home_hubs", 3500))
+        max_ex_eu = int(pricing_cfg.get("max_price_first_ex_eu", 3000))
+        cabin_label = "First Class"
+    else:
+        max_home = int(pricing_cfg.get("max_price_home_hubs", 2600))
+        max_ex_eu = int(pricing_cfg.get("max_price_ex_eu", 2000))
+        cabin_label = "Business Class"
+
     if norm_origin in hubs_set:
         if deal.price_eur > max_home:
-            return False, f"Preis {deal.price_eur} € überschreitet Limit ab bevorzugten Hubs ({max_home} €)"
+            return (
+                False,
+                f"Preis {deal.price_eur} € überschreitet {cabin_label}-Limit ab bevorzugten Hubs ({max_home} €)",
+            )
     else:
         if deal.price_eur > max_ex_eu:
-            return False, f"Preis {deal.price_eur} € überschreitet Ex-EU-Limit ({max_ex_eu} €)"
+            return False, f"Preis {deal.price_eur} € überschreitet {cabin_label}-Ex-EU-Limit ({max_ex_eu} €)"
 
     return True, ""
 
@@ -1778,10 +1817,11 @@ def build_deal_fingerprint(deal: FlightDealEvaluation) -> str:
 
     orig = deal.iata_origin.strip().upper()
     dest = deal.iata_destination.strip().upper()
+    cabin_suffix = "-F" if deal.detected_cabin_class == "First Class" else ""
     if deal.is_open_jaw and deal.iata_return_end and deal.iata_return_end != deal.iata_origin:
         ret = deal.iata_return_end.strip().upper()
-        return f"{orig}-{dest}-{ret}-{airline_code}"
-    return f"{orig}-{dest}-{airline_code}"
+        return f"{orig}-{dest}-{ret}-{airline_code}{cabin_suffix}"
+    return f"{orig}-{dest}-{airline_code}{cabin_suffix}"
 
 
 def should_send_deal(
@@ -2745,17 +2785,45 @@ def evaluate_with_gemini(client: genai.Client, title: str, clean_text: str) -> F
         "auflistet, nenne bis zu 6 weitere Ziele (OHNE 'iata_destination' zu wiederholen) kompakt in 'additional_destinations' "
         "(Format: 'KUL (~1.820 €)' bzw. 'KUL', falls kein Einzelpreis genannt). Bei Einzelziel-Deals: []."
     )
-    price_hubs = CONFIG["pricing"].get("max_price_home_hubs", 2600)
-    price_ex_eu = CONFIG["pricing"].get("max_price_ex_eu", 2000)
+    pricing_cfg = CONFIG.get("pricing", {})
+    price_hubs = int(pricing_cfg.get("max_price_home_hubs", 2600))
+    price_ex_eu = int(pricing_cfg.get("max_price_ex_eu", 2000))
+    enable_first_class = bool(pricing_cfg.get("enable_first_class", True))
+    price_first_hubs = int(pricing_cfg.get("max_price_first_home_hubs", 3500))
+    price_first_ex_eu = int(pricing_cfg.get("max_price_first_ex_eu", 3000))
     ignored_airlines = CONFIG.get("airlines", {}).get("ignored_airlines", IGNORED_AIRLINES)
     ignored_airlines_str = ", ".join(ignored_airlines) if ignored_airlines else "Keine"
+
+    if enable_first_class:
+        cabin_rule_line = (
+            "   - Der Deal ist NUR DANN relevant (is_relevant = True), wenn im Text EXPLIZIT 'Business Class', 'First Class' oder 'BIZclass' genannt ist.\n"
+            "   - Setze detected_cabin_class = 'First Class' NUR, wenn mindestens die Langstrecke tatsächlich in First Class stattfindet (NICHT bei bloßem Zugang zu einer First Class Lounge oder reiner US-Domestic-First!)."
+        )
+        price_rule_block = (
+            "4. Preis (Fremdwährungen wie USD, CHF, GBP, PLN, SEK, DKK zwingend in EUR pro Person umrechnen! "
+            "Bei Partner-/Companion-Tarifen für 2 Personen den Gesamtpreis durch 2 teilen und 'Partner-Tarif (ab 2 Personen)' in routing_advice vermerken):\n"
+            f"   - Business Class: ab {hubs_str} max. {price_hubs} EUR Return | ab allen anderen europäischen Flughäfen / Ex-EU (z.B. CPH, MUC, AMS, WAW, OSL, ARN, PRG, DUB, MXP, BUD) max. {price_ex_eu} EUR Return.\n"
+            f"   - First Class: ab {hubs_str} max. {price_first_hubs} EUR Return | ab allen anderen europäischen Flughäfen / Ex-EU max. {price_first_ex_eu} EUR Return."
+        )
+        other_alliance_price_hint = (
+            f"Preis im jeweiligen Kabinen-Limit (Business <= {price_ex_eu}/{price_hubs} EUR, "
+            f"First <= {price_first_ex_eu}/{price_first_hubs} EUR)"
+        )
+    else:
+        cabin_rule_line = "   - Der Deal ist NUR DANN relevant (is_relevant = True), wenn im Text EXPLIZIT 'Business Class' oder 'BIZclass' genannt ist (First Class ist aktuell deaktiviert -> is_relevant = False)."
+        price_rule_block = (
+            "4. Preis (Fremdwährungen wie USD, CHF, GBP, PLN, SEK, DKK zwingend in EUR pro Person umrechnen!):\n"
+            f"   - Ab {hubs_str}: max. {price_hubs} EUR Return (jeder Preis <= {price_hubs} EUR ist preislich erlaubt).\n"
+            f"   - Ab allen anderen europäischen Flughäfen / Ex-EU (z.B. CPH, MUC, AMS, WAW, OSL, ARN, PRG, DUB, MXP, BUD): max. {price_ex_eu} EUR Return."
+        )
+        other_alliance_price_hint = f"Preis (<= {price_ex_eu} EUR Ex-EU bzw. <= {price_hubs} EUR ab {hubs_str})"
 
     prompt = f"""
 Analysiere diesen Flug-Deal für einen Reisenden mit Basis {HOME_AIRPORT} (Bevorzugte Hubs: {hubs_str}). Aktuelles Datum: {datetime.now().strftime("%Y-%m-%d")}.
 
 STRIKTE REGELN FÜR 'is_relevant = True':
 1. REISEKLASSE & BEWEISPFLICHT (NULL-TOLERANZ):
-   - Der Deal ist NUR DANN relevant (is_relevant = True), wenn im Text EXPLIZIT 'Business Class', 'First Class' oder 'BIZclass' genannt ist.
+{cabin_rule_line}
    - Begriffe wie 'Full-service', 'Direktflug', 'Traumreise', 'Billigflug' oder bloße Flugzeugbezeichnungen (z.B. A330neo, 787) bedeuten KEINESFALLS Business Class!
    - Erfinde oder vermute NIEMALS eine Reiseklasse oder ein Bordprodukt. Wenn keine Business Class oder First Class explizit im Text nachweisbar ist:
      * Setze detected_cabin_class = 'Unklar / Nicht genannt' oder 'Economy / Premium Eco'
@@ -2772,23 +2840,21 @@ STRIKTE REGELN FÜR 'is_relevant = True':
    - ERFORDERLICHE ZWISCHENSTOPPS ('iata_via'): Gib ALLE erforderlichen Umsteigeflughäfen zwischen iata_origin und iata_destination als 3-Letter IATA-Codes in Flugrichtung an (z.B. ['HEL'] bei Finnair AMS -> HEL -> BKK, ['DOH'] bei Qatar Airways, ['AUH'] bei Etihad, ['ZRH'] bei SWISS, ['WAW'] bei LOT ab Westeuropa, ['IST'] bei Turkish Airlines).
    - Auch wenn das Drehkreuz im Text nicht ausdrücklich ausgeschrieben wird, die Hauptairline aber keinen Nonstop-Flug von iata_origin nach iata_destination durchführt, MUSS das erforderliche Drehkreuz der Airline in 'iata_via' stehen!
    - Bei 1-Stopp-Verbindungen mit wahlweisem Hub (z.B. Lufthansa via Frankfurt oder München) schreibe ['FRA/MUC'] als EIN Element (nur bei zwei echten Stopps hintereinander zwei Elemente wie ['FRA', 'SIN']). Bei echten Nonstop-Flügen: [].
-4. Preis (Fremdwährungen wie USD, CHF, GBP, PLN, SEK, DKK zwingend in EUR umrechnen!):
-   - Ab {hubs_str}: max. {price_hubs} EUR Return (jeder Preis <= {price_hubs} EUR ist preislich erlaubt).
-   - Ab allen anderen europäischen Flughäfen / Ex-EU (z.B. CPH, MUC, AMS, WAW, OSL, ARN, PRG, DUB, MXP, BUD): max. {price_ex_eu} EUR Return.
+{price_rule_block}
 5. Miles & More Punkte-Logik (Stand Oktober 2026 | FTL-Statusziel: 650 Points, davon mind. 325 QP):
    - Vollintegriert (Points UND QP): LH (Lufthansa), VL (City Airlines), LX (SWISS), OS (Austrian Airlines), SN (Brussels Airlines), EW (Eurowings), 4Y (Discover Airlines), EN (Air Dolomiti), LO (LOT Polish Airlines), AZ (ITA Airways), LG (Luxair), OU (Croatia Airlines).
      -> KRITISCH LOT POLISH AIRLINES (LO): LOT ist ein VOLLINTEGRIERTER Miles & More Partner!
      -> Flüge mit LOT Polish Airlines bringen IMMER Points UND Qualifying Points (QP) im Verhältnis 1:1! NIEMALS 0 QP für LOT vergeben!
      -> deal_category für LOT MUSS 'FTL-Booster (Points + QP)' sein (NIEMALS 'Star Alliance (Nur Points)')!
-     -> Kontinental Business = 40 Points + 40 QP pro Segment. Interkontinental Business = 200 Points + 200 QP pro Segment (First = 400).
+     -> Kontinental Business = 40 Points + 40 QP pro Segment (First = 60). Interkontinental Business = 200 Points + 200 QP pro Segment (First = 300).
      -> Beispiel LOT Return ab Deutschland/Europa via Warschau (z.B. FRA-WAW-NRT-WAW-FRA): 2x Zubringer (2x40) + 2x Langstrecke (2x200) = 480 Points und 480 QP!
      -> Beispiel LOT Return Direktflug ab Warschau (WAW-NRT-WAW): 2x Langstrecke (2x200) = 400 Points und 400 QP!
    - KRITISCH Zentralasien: Kasachstan (ALA/NQZ/TSE), Usbekistan (TAS/SKD), Kirgisistan (FRU), Tadschikistan (DYU) zählen bei Miles & More als INTERKONTINENTAL (200 Points pro Segment ab Europa/IST; bei LH/LO zusätzlich 200 QP pro Segment!). Kaukasus (TBS/EVN/GYD) zählt hingegen als kontinental (40 Points).
    - KRITISCH Nordafrika: Ägypten (CAI/HRG), Marokko (CMN/RAK), Tunesien (TUN), Algerien (ALG) zählen als KONTINENTAL (nur 40 Points/QP pro Segment, niemals 200!).
    - KRITISCH Edelweiss (WK): Gibt 0 Points/0 QP unter WK-Flugnummer! Nur unter LX-Codeshare (LX8000-8499) gibt es Punkte/QP.
    - KRITISCH Asiana (OZ): Seit 15.10.2026 ausgeschieden -> 0 Points / 0 QP!
-   - Andere Star Alliance (SQ, TP, TK, BR, NH, UA, AC, CM, AV, TG, ET, CA, MS, AI, ZH): Bringen NUR Points (40 kontinental / 200 pro Langstrecke), aber 0 QP!
-   - Fremd-Allianzen & allianzlose Airlines: 0 Points / 0 QP, aber relevant wenn Preis (<= {price_ex_eu} EUR Ex-EU bzw. <= {price_hubs} EUR ab {hubs_str}) & Hardware (z.B. Qsuite, Etihad Business Studio, Oman Air Apex Suite) stimmen:
+   - Andere Star Alliance (SQ, TP, TK, BR, NH, UA, AC, CM, AV, TG, ET, CA, MS, AI, ZH): Bringen NUR Points (40 kontinental / 200 pro Langstrecke; First 60 / 300), aber 0 QP!
+   - Fremd-Allianzen & allianzlose Airlines: 0 Points / 0 QP, aber relevant wenn {other_alliance_price_hint} & Hardware (z.B. Qsuite, Etihad Business Studio / First Apartment, Oman Air Apex Suite) stimmen:
      * Oneworld (QR, AY, BA, CX, JL, WY, RJ, IB, UL, AT, MH, QF, AA): deal_category = 'Top-Bordprodukt (Oneworld)'
      * SkyTeam (AF, KL, VS, UX, SK, SV, KE, CI, VN, GA, MU, MF, DL, AM): deal_category = 'Top-Bordprodukt (SkyTeam)'
      * Keine Allianz (z.B. EY, EK, GF, CZ, DE, KU, JX): deal_category = 'Top-Bordprodukt' (OHNE Allianz-Klammerzusatz!)
@@ -2924,11 +2990,16 @@ def build_telegram_message(
     price_str = f"~{_format_eur(deal.price_eur)} €"
 
     # Zeile 1: Lockscreen-optimierter Header aus einem Guss (ohne <code>-Sprung)
+    is_first_class = deal.detected_cabin_class == "First Class"
+    first_badge = "FIRST · " if is_first_class else ""
     if prev_price > 0 and prev_price > deal.price_eur:
         diff = prev_price - deal.price_eur
-        header_line = f"📉 <b>{route_str} · {price_str}</b> <i>(-{_format_eur(diff)} €)</i>{priority_suffix}"
+        header_line = (
+            f"📉 <b>{first_badge}{route_str} · {price_str}</b> <i>(-{_format_eur(diff)} €)</i>{priority_suffix}"
+        )
     else:
-        header_line = f"✈️ <b>{route_str} · {price_str}</b>{priority_suffix}"
+        header_icon = "👑" if is_first_class else "✈️"
+        header_line = f"{header_icon} <b>{first_badge}{route_str} · {price_str}</b>{priority_suffix}"
 
     # Zeile 2: Subheader mit Airline & Kategorie
     category_label = resolve_deal_category(deal)
@@ -2945,10 +3016,10 @@ def build_telegram_message(
     raw_booking_class = (deal.booking_class or "").strip()
     has_booking_class = bool(raw_booking_class) and raw_booking_class.lower() != "nicht genannt"
     cabin_parts: list[str] = []
+    if is_first_class and (not has_cabin or "first" not in raw_cabin.lower()):
+        cabin_parts.append("First Class")
     if has_cabin:
         cabin_parts.append(html.escape(_truncate_text(raw_cabin, 160)))
-    elif deal.detected_cabin_class == "First Class":
-        cabin_parts.append("First Class")
     if has_booking_class:
         cabin_parts.append(f"Klasse <code>{html.escape(raw_booking_class)}</code>")
     if cabin_parts:

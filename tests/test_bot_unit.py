@@ -19,6 +19,7 @@ from bot import (
     ActivityWatchdog,
     FlightDealEvaluation,
     GoogleFlightsLiveCheckResult,
+    build_deal_fingerprint,
     build_gf_main_url,
     build_positioning_url,
     build_telegram_message,
@@ -1907,3 +1908,140 @@ def test_sent_deals_source_domain_migration_and_null_backwards_compat():
             assert row2 == (1520, "insideflyer.nl")
         finally:
             close_db(conn)
+
+
+def test_first_class_pricing_safety_fingerprint_and_telegram():
+    """Prüft First-Class-Pricing (3.500 € Home / 3.000 € Ex-EU), Nachweis-Airbag, Fingerprint-Trennung und Telegram-Badge."""
+    assert CONFIG["pricing"]["enable_first_class"] is True
+    assert CONFIG["pricing"]["max_price_first_home_hubs"] == 3500
+    assert CONFIG["pricing"]["max_price_first_ex_eu"] == 3000
+
+    base_first = FlightDealEvaluation(
+        detected_cabin_class="First Class",
+        cabin_class_quote="Lufthansa First Class ab Frankfurt nach Bangkok (inkl. First Class Terminal)",
+        is_relevant=True,
+        deal_category="FTL-Booster (Points + QP)",
+        airline_names="Lufthansa (LH)",
+        primary_airline_iata="LH",
+        iata_origin="FRA",
+        iata_via=[],
+        iata_destination="BKK",
+        is_open_jaw=False,
+        iata_return_end="FRA",
+        region="Asien",
+        sample_outbound_date="2027-04-10",
+        sample_return_date="2027-04-20",
+        price_eur=3450,
+        booking_class="A",
+        mm_points=600,
+        mm_qualifying_points=600,
+        cabin_assessment="Allegris Suite A350",
+        routing_advice="Partner-Tarif (ab 2 Personen)",
+        rejection_reason="",
+    )
+
+    # 1. Home-Hub FRA bis 3.500 € erlaubt, darüber abgelehnt
+    ok_home, _ = validate_deal_safety(base_first, "LH First Class FRA-BKK", "Lufthansa First Class ab Frankfurt (FRA)")
+    assert ok_home is True
+
+    ok_home_over, reason_home_over = validate_deal_safety(
+        base_first.model_copy(update={"price_eur": 3550}),
+        "LH First Class FRA-BKK",
+        "Lufthansa First Class ab Frankfurt (FRA)",
+    )
+    assert ok_home_over is False
+    assert "3500" in reason_home_over
+
+    # 2. Ex-EU MXP bis 3.000 € erlaubt, darüber abgelehnt
+    ex_eu_first = base_first.model_copy(
+        update={
+            "iata_origin": "MXP",
+            "iata_return_end": "MXP",
+            "price_eur": 2980,
+            "cabin_class_quote": "Etihad First Class ab Mailand nach Phuket",
+        }
+    )
+    ok_ex, _ = validate_deal_safety(ex_eu_first, "Etihad First MXP-BKK", "Etihad First Class ab Mailand (MXP)")
+    assert ok_ex is True
+
+    ok_ex_over, reason_ex_over = validate_deal_safety(
+        ex_eu_first.model_copy(update={"price_eur": 3050}),
+        "Etihad First MXP-BKK",
+        "Etihad First Class ab Mailand (MXP)",
+    )
+    assert ok_ex_over is False
+    assert "3000" in reason_ex_over
+
+    # 3. Verwechslungsschutz: Bloßes Business-Zitat oder First-Class-Lounge reicht nicht für First Class
+    lounge_only = base_first.model_copy(
+        update={"cabin_class_quote": "Business Class ab Frankfurt inkl. Zugang zur First Class Lounge"}
+    )
+    ok_lounge, reason_lounge = validate_deal_safety(
+        lounge_only, "LH Deal ab FRA", "Business Class ab FRA inkl. First Class Lounge"
+    )
+    assert ok_lounge is False
+    assert "First-Class-Nachweis" in reason_lounge
+
+    la_premiere = base_first.model_copy(
+        update={
+            "iata_origin": "CDG",
+            "iata_return_end": "CDG",
+            "price_eur": 2950,
+            "cabin_class_quote": "Air France La Première ab Paris nach Tokio",
+        }
+    )
+    ok_lp, _ = validate_deal_safety(la_premiere, "Air France La Première CDG-HND", "Ab Paris (CDG) nach Tokio")
+    assert ok_lp is True
+
+    # 4. Untergrenzen-Plausibilität für First Class Langstrecke (< 1.100 € ohne Error-Fare-Signal)
+    too_cheap_first = base_first.model_copy(update={"price_eur": 990})
+    ok_cheap, _ = validate_deal_safety(too_cheap_first, "LH First Class FRA-BKK", "Ab Frankfurt (FRA)")
+    assert ok_cheap is False
+    ok_error_fare, _ = validate_deal_safety(
+        too_cheap_first, "Error Fare: LH First Class FRA-BKK", "Error Fare ab Frankfurt (FRA)"
+    )
+    assert ok_error_fare is True
+
+    # 5. Toggle enable_first_class = False blockt First Class deterministisch
+    orig_pricing = dict(CONFIG["pricing"])
+    try:
+        CONFIG["pricing"]["enable_first_class"] = False
+        ok_disabled, reason_disabled = validate_deal_safety(
+            base_first, "LH First Class FRA-BKK", "Lufthansa First Class ab Frankfurt (FRA)"
+        )
+        assert ok_disabled is False
+        assert "deaktiviert" in reason_disabled
+    finally:
+        CONFIG["pricing"].clear()
+        CONFIG["pricing"].update(orig_pricing)
+
+    # 6. Fingerprint-Trennung: Business und First auf gleicher Route+Airline kollidieren nicht
+    biz_same_route = base_first.model_copy(
+        update={
+            "detected_cabin_class": "Business Class",
+            "cabin_class_quote": "Lufthansa Business Class ab Frankfurt",
+            "price_eur": 2100,
+        }
+    )
+    assert build_deal_fingerprint(biz_same_route) == "FRA-BKK-LH"
+    assert build_deal_fingerprint(base_first) == "FRA-BKK-LH-F"
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn = init_db(os.path.join(tmpdir, "first_fp.db"))
+        try:
+            record_sent_deal(conn, biz_same_route)
+            should_send_first, reason_first, _ = should_send_deal(conn, base_first)
+            assert should_send_first is True
+            assert reason_first == "new_deal"
+        finally:
+            close_db(conn)
+
+    # 7. Telegram-Darstellung: First-Class-Badge im Header und First Class in der Kabinenzeile
+    msg_first = build_telegram_message(base_first, "LH First Class FRA-BKK", "https://example.com/lh-first")
+    assert msg_first.startswith("👑 <b>FIRST · FRA ➔ BKK · ~3.450 €</b>")
+    assert "💺 First Class · Allegris Suite A350 · Klasse <code>A</code>" in msg_first
+
+    msg_first_drop = build_telegram_message(
+        base_first, "LH First Class FRA-BKK", "https://example.com/lh-first", prev_price=3650
+    )
+    assert msg_first_drop.startswith("📉 <b>FIRST · FRA ➔ BKK · ~3.450 €</b> <i>(-200 €)</i>")

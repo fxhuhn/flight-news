@@ -23,11 +23,20 @@ sweet_spots = ["DXB", "DWC", "AUH", "JED", "RUH", "MCT", "SLL", "DOH", "AMM", "A
 priority_destinations = ["MNL", "KUL"]
 
 [pricing]
-# Maximalpreis in EUR Return ab den bevorzugten Hubs (HAM, FRA, BER)
+# Maximalpreis in EUR Return (Business Class) ab den bevorzugten Hubs (HAM, FRA, BER)
 max_price_home_hubs = 2600
 
-# Maximalpreis in EUR Return für alle übrigen europäischen Abflüge / Ex-EU (z.B. CPH, MUC, AMS, WAW, OSL, ARN, PRG, DUB, MXP, BUD)
+# Maximalpreis in EUR Return (Business Class) für alle übrigen europäischen Abflüge / Ex-EU (z.B. CPH, MUC, AMS, WAW, OSL, ARN, PRG, DUB, MXP, BUD)
 max_price_ex_eu = 2000
+
+# First Class Deals aktivieren (true/false)
+enable_first_class = true
+
+# Maximalpreis in EUR Return (First Class) ab den bevorzugten Hubs (HAM, FRA, BER)
+max_price_first_home_hubs = 3500
+
+# Maximalpreis in EUR Return (First Class) für alle übrigen europäischen Abflüge / Ex-EU
+max_price_first_ex_eu = 3000
 
 [airlines]
 # Airlines, die bei den Angeboten ignoriert werden sollen (Ausschluss nach Name oder IATA-Code).
