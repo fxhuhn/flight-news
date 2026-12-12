@@ -2,7 +2,7 @@ curl_cffi==0.16.3
 fast-flights==3.1.0
 feedparser==6.0.14
 google-genai==1.2.0
-lxml_html_clean==0.4.5
+lxml_html_clean==0.4.7
 pydantic>=2.14.0
 requests==2.34.2
 selectolax==1.0.1

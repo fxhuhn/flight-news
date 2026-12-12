@@ -13,3 +13,13 @@
 - Neue Spalten in `seen_urls` / `sent_deals` immer per abwärtskompatibler `ALTER TABLE`-Migration einführen und Bestandszeilen mit `NULL`-Werten explizit im Test abdecken.
 - Alle Schreibzugriffe auf `seen_urls` über den zentralen Helper `upsert_seen_url()` (`ON CONFLICT DO UPDATE`) führen – keine rohen Einzel-`INSERT`s.
 - Bei Änderungen an `config.toml` prüfen, ob `docker-compose.yml` die Datei als Host-Mount einbindet, und bei Bedarf kurz auf das Nachziehen auf dem Server hinweisen.
+
+## 4. Pflicht-Qualitäts- & Sicherheits-Checks vor jedem Commit
+- Vor jedem Commit müssen alle CI-äquivalenten Checks lokal grün sein (entspricht `.pre-commit-config.yaml`):
+  1. `.venv/bin/ruff check .`
+  2. `.venv/bin/ruff format --check --diff .`
+  3. `.venv/bin/bandit -ll -r bot.py`
+  4. `.venv/bin/mypy bot.py --ignore-missing-imports`
+  5. `.venv/bin/pip-audit -r requirements.txt`
+  6. `.venv/bin/pytest tests/ -q`
+- Tool-Versionen (`ruff`, `mypy`, `bandit`) in `requirements-dev.txt` und `.github/workflows/quality_security.yml` synchron gepinnt halten.

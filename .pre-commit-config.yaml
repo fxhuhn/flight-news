@@ -1,21 +1,4 @@
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.9.10
-    hooks:
-      - id: ruff
-        name: Ruff Linter (Auto-Fix)
-        args: [--fix]
-      - id: ruff-format
-        name: Ruff Formatter
-
-  - repo: https://github.com/PyCQA/bandit
-    rev: 1.8.3
-    hooks:
-      - id: bandit
-        name: Bandit Security Scan
-        args: ["-x", "tests,.venv", "-ll"]
-        exclude: ^(tests/|\.venv/)
-
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.24.0
     hooks:
@@ -24,6 +7,48 @@ repos:
 
   - repo: local
     hooks:
+      - id: ruff-check
+        name: Ruff Lint Check
+        entry: .venv/bin/ruff check .
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: ruff-format-check
+        name: Ruff Format Check
+        entry: .venv/bin/ruff format --check --diff .
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: bandit
+        name: Bandit Security Scan
+        entry: .venv/bin/bandit -ll -r bot.py
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: mypy
+        name: Mypy Static Type Check
+        entry: .venv/bin/mypy bot.py --ignore-missing-imports
+        language: system
+        pass_filenames: false
+        types: [python]
+
+      - id: pip-audit
+        name: Dependency Vulnerability Scan (pip-audit)
+        entry: .venv/bin/pip-audit -r requirements.txt
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: pytest
+        name: Pytest Unit & Contract Tests
+        entry: .venv/bin/pytest tests/ -q
+        language: system
+        pass_filenames: false
+        types: [python]
+
       - id: root-clean-check
         name: Root Clean Check (Keine SQLite-Dateien im Root)
         entry: >-

@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install ruff
+      - run: pip install ruff==0.17.3
       - run: ruff check . --output-format=github
       - run: ruff format --check --diff .
 
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install bandit==1.8.3 bandit-sarif-formatter
+      - run: pip install bandit==1.9.4 bandit-sarif-formatter
       - run: |
           bandit -ll -r bot.py -f json -o bandit-report.json || true
           bandit -ll -r bot.py -f sarif -o bandit-report.sarif || true
@@ -79,7 +79,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: |
-          pip install mypy
+          pip install mypy==2.4.1
           pip install -r requirements.txt
           mypy bot.py --ignore-missing-imports
 

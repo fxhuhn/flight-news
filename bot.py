@@ -285,6 +285,8 @@ def get_preferred_hubs() -> set[str]:
     """Liest die bevorzugten Start-Hubs konsistent und normalisiert aus CONFIG."""
     raw_hubs = CONFIG.get("origin", {}).get("preferred_hubs", list(PREFERRED_HUBS))
     return {normalize_airport_iata(str(h)) for h in raw_hubs if str(h).strip()}
+
+
 PRIORITY_DESTINATIONS: list[str] = [
     str(d).strip().upper()
     for d in CONFIG.get("destinations", {}).get("priority_destinations", ["MNL", "KUL"])
@@ -466,7 +468,9 @@ def is_feed_entry_eligible_pre_filter(
     4. Bei gemischten Feeds (Fly4free, Reisetopia etc.): Zwingende Pflicht zu mindestens einem Positiv-Keyword
        in Titel oder Text.
     """
-    if "first-class" in (feed_url or "").lower() and not bool(CONFIG.get("pricing", {}).get("enable_first_class", True)):
+    if "first-class" in (feed_url or "").lower() and not bool(
+        CONFIG.get("pricing", {}).get("enable_first_class", True)
+    ):
         return False, "First-Class-Feed deaktiviert (enable_first_class = false)"
 
     if entry_url:
@@ -2506,6 +2510,7 @@ def run_google_flights_live_check(
 
     try:
         try:
+
             def _probe_offsets(offsets: tuple[int, ...]) -> None:
                 nonlocal best_price, best_out, best_ret
                 for offset_days in offsets:
