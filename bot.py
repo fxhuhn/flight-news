@@ -1,5 +1,6 @@
 import base64
 import calendar
+import faulthandler
 import html
 import json
 import logging
@@ -8,6 +9,7 @@ import random
 import re
 import signal
 import sqlite3
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -76,6 +78,15 @@ def touch_heartbeat(heartbeat_path: str = HEARTBEAT_FILE) -> None:
         logging.warning(f"Konnte Heartbeat-Datei {heartbeat_path} nicht aktualisieren: {exc}")
 
 
+def _dump_thread_tracebacks() -> None:
+    """Schreibt lock-frei alle Thread-Stacktraces nach stderr zur Hänger-Diagnose vor einem harten Exit."""
+    try:
+        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
 class ActivityWatchdog:
     """
     Hintergrund-Watchdog zur Selbstheilung bei eingefrorenen Netzwerk-/Socket-Operationen.
@@ -91,12 +102,14 @@ class ActivityWatchdog:
         heartbeat_file: str = HEARTBEAT_FILE,
         stop_event: threading.Event | None = None,
         exit_fn: Callable[[int], None] = os._exit,
+        dump_traceback_fn: Callable[[], None] | None = _dump_thread_tracebacks,
     ) -> None:
         self.max_inactivity_seconds = max(1, int(max_inactivity_seconds))
         self.check_interval_seconds = max(0.05, float(check_interval_seconds))
         self.heartbeat_file = heartbeat_file
         self._stop_event = stop_event or threading.Event()
         self._exit_fn = exit_fn
+        self._dump_traceback_fn = dump_traceback_fn
         self._lock = threading.Lock()
         self._last_activity = time.monotonic()
         self._thread: threading.Thread | None = None
@@ -122,6 +135,11 @@ class ActivityWatchdog:
                 idle_seconds,
                 self.max_inactivity_seconds,
             )
+            if self._dump_traceback_fn is not None:
+                try:
+                    self._dump_traceback_fn()
+                except Exception:
+                    pass
             self._exit_fn(1)
             return True
         return False
@@ -3227,7 +3245,8 @@ def fetch_flynous_synthetic_rss() -> str:
         from curl_cffi import requests as cffi_requests
         from selectolax.lexbor import LexborHTMLParser
 
-        r = cffi_requests.get("https://www.flynous.com/", impersonate="chrome124", timeout=15)
+        with cffi_requests.Session() as cffi_session:
+            r = cffi_session.get("https://www.flynous.com/", impersonate="chrome124", timeout=15)
         if r.status_code != 200:
             logging.warning(f"Flynous HTML-Abruf fehlgeschlagen mit Status {r.status_code}")
             return ""
@@ -3268,7 +3287,8 @@ def fetch_secretflying_synthetic_rss() -> str:
         from curl_cffi import requests as cffi_requests
         from selectolax.lexbor import LexborHTMLParser
 
-        r = cffi_requests.get("https://www.secretflying.com/euro-deals/", impersonate="chrome124", timeout=15)
+        with cffi_requests.Session() as cffi_session:
+            r = cffi_session.get("https://www.secretflying.com/euro-deals/", impersonate="chrome124", timeout=15)
         if r.status_code != 200:
             logging.warning(f"Secret Flying HTML-Abruf fehlgeschlagen mit Status {r.status_code}")
             return ""
@@ -3338,7 +3358,7 @@ def fetch_feed_content(
         req_headers["If-Modified-Since"] = cached_meta["last_modified"]
 
     try:
-        resp = s.get(feed_url, headers=req_headers, timeout=15)
+        resp = s.get(feed_url, headers=req_headers, timeout=(10, 15))
         if resp.status_code == 304:
             return _FEED_UNCHANGED_SENTINEL
         if resp.status_code == 200 and ("<rss" in resp.text or "<feed" in resp.text or "<?xml" in resp.text):

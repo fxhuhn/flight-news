@@ -687,7 +687,13 @@ def test_activity_watchdog_and_cycle_wait():
         exit_codes: list[int] = []
         triggered_evt = threading.Event()
 
+        events: list[str] = []
+
+        def fake_dump() -> None:
+            events.append("dump")
+
         def fake_exit(code: int) -> None:
+            events.append(f"exit:{code}")
             exit_codes.append(code)
             triggered_evt.set()
 
@@ -697,17 +703,35 @@ def test_activity_watchdog_and_cycle_wait():
             heartbeat_file=hb_path,
             stop_event=stop_evt,
             exit_fn=fake_exit,
+            dump_traceback_fn=fake_dump,
         )
         wd.beat(update_file=True)
         assert os.path.exists(hb_path)
         assert wd.check_once() is False
         assert exit_codes == []
 
-        # Starte Hintergrund-Thread: ohne neuen Beat muss nach >1s der Selbstheilungs-Exit ausgelöst werden
+        # Starte Hintergrund-Thread: ohne neuen Beat muss nach >1s erst der Stacktrace-Dump, dann Exit erfolgen
         wd.start()
         assert triggered_evt.wait(timeout=2.5) is True
         stop_evt.set()
         assert exit_codes == [1]
+        assert events == ["dump", "exit:1"]
+
+        # Auch bei einem Fehler im Traceback-Dump muss der Exit zuverlässig ausgelöst werden
+        broken_exits: list[int] = []
+
+        def broken_dump() -> None:
+            raise RuntimeError("stderr unavailable")
+
+        wd_broken = ActivityWatchdog(
+            max_inactivity_seconds=1,
+            heartbeat_file=hb_path,
+            exit_fn=broken_exits.append,
+            dump_traceback_fn=broken_dump,
+        )
+        wd_broken._last_activity -= 5.0
+        assert wd_broken.check_once() is True
+        assert broken_exits == [1]
 
         # Prüfe unterbrechbares Warten zwischen Zyklen
         cycle_stop = threading.Event()
